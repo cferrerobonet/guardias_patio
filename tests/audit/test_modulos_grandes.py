@@ -57,3 +57,44 @@ def test_no_crecen_los_modulos_grandes():
         if "__pycache__" not in f.parts and "egg-info" not in str(f) and _lineas(f) > 778
     ]
     assert len(grandes) <= MODULOS_GRANDES, f"Módulos por encima de 778 líneas: {grandes}"
+
+
+# ---------------------------------------------------------------------------
+# GUA-COD-002: complejidad ciclomática por función (radon)
+# ---------------------------------------------------------------------------
+
+#: Ninguna función puede pasar de aquí. Sólo puede bajar; 20 es el tope del
+#: nivel C de radon (de 21 en adelante, D).
+TECHO_POR_FUNCION = 29
+
+#: Funciones y métodos de nivel C o peor (complejidad 11 o más). Sólo puede bajar.
+TECHO_NIVEL_C = 108
+
+
+def _complejidades() -> list:
+    from radon.complexity import cc_visit
+
+    bloques = set()
+    for fichero in SRC.rglob("*.py"):
+        if "__pycache__" in fichero.parts or "egg-info" in str(fichero):
+            continue
+        for bloque in cc_visit(fichero.read_text(encoding="utf-8")):
+            for funcion in [bloque, *getattr(bloque, "methods", [])]:
+                if hasattr(funcion, "methods"):
+                    continue
+                nombre = f"{fichero.relative_to(SRC)}:{funcion.fullname}:{funcion.lineno}"
+                bloques.add((funcion.complexity, nombre))
+    return sorted(bloques, reverse=True)
+
+
+def test_ninguna_funcion_pasa_del_techo_de_complejidad():
+    pasadas = [b for b in _complejidades() if b[0] > TECHO_POR_FUNCION]
+    assert not pasadas, f"parte estas funciones antes de seguir: {pasadas}"
+
+
+def test_no_crecen_las_funciones_complejas():
+    complejas = [b for b in _complejidades() if b[0] > 10]
+    assert len(complejas) <= TECHO_NIVEL_C, (
+        f"{len(complejas)} funciones de nivel C o peor: si has reducido deuda, baja el "
+        f"techo; nunca lo subas. Las peores: {complejas[:5]}"
+    )

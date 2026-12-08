@@ -358,3 +358,83 @@ class TestRecreoDeTardeYZonas:
         assert "Tarde · R1" in todo and "Tarde · R2" in todo
         assert "16:30" in todo and "18:30" in todo
         assert "R3" not in todo and "R4" not in todo
+
+
+# --- PDF del curso completo (GUA-TST-003) -----------------------------------------
+
+MESES_DEL_CURSO = [
+    "Septiembre 2026", "Octubre 2026", "Noviembre 2026", "Diciembre 2026", "Enero 2027",
+    "Febrero 2027", "Marzo 2027", "Abril 2027", "Mayo 2027", "Junio 2027",
+]
+
+
+def _curso_completo(session, carpeta, profesor_ids=None, mensajes=None):
+    from services._pdf_mes_consolidado import exportar_curso_completo
+
+    callback = (lambda pct, msg: mensajes.append((pct, msg))) if mensajes is not None else None
+    return exportar_curso_completo(session, 2026, str(carpeta), profesor_ids, callback)
+
+
+class TestPdfCursoCompleto:
+    def test_todos_los_meses_con_sus_guardias(self, session, tmp_path, texto_pdf):
+        _claustro(session)
+        mensajes = []
+        assert _curso_completo(session, tmp_path, mensajes=mensajes)
+        assert (tmp_path / "Guardias_Curso_2026_2027_Completo.pdf").exists()
+        textos = _texto(texto_pdf)
+        todo = " ".join(textos)
+
+        assert "GUARDIAS DE PATIO · CURSO 2026/2027" in todo
+        for mes in MESES_DEL_CURSO:
+            assert mes in todo
+        # Sólo octubre tiene guardias: los otros nueve meses lo dicen
+        assert todo.count("Sin guardias asignadas") == 9
+        for cabecera in ("Fecha", "Día", "Turno", "Recreo", "Profesor", "Zona"):
+            assert cabecera in textos
+        # La fecha y el día salen en la primera guardia de cada día, no en las demás
+        assert textos.count("08/10") == 1 and textos.count("15/10") == 1
+        for i in range(1, 7):
+            assert f"Profesor/a {i:02d}" in textos
+        assert "Profesor/a 07" not in textos  # sin guardias, no sale
+        for nombre, _ in ZONAS[:5]:
+            assert nombre in textos
+        assert "R1 · 10:30" in textos and "R2 · 18:40" in textos
+        assert "Profesores incluidos: 6" in todo
+        assert mensajes[0] == (0, "Preparando exportación de curso completo...")
+        assert mensajes[1] == (10, "Generando PDF para 6 profesores...")
+        assert (18, "Procesando Octubre 2026...") in mensajes
+        assert mensajes[-2:] == [(95, "Generando documento final..."),
+                                 (100, "PDF generado: Guardias_Curso_2026_2027_Completo.pdf")]
+
+    def test_solo_los_profesores_elegidos(self, session, tmp_path, texto_pdf):
+        _, profes, _ = _claustro(session)
+        assert _curso_completo(session, tmp_path, profesor_ids=[profes[0].id])
+        textos = _texto(texto_pdf)
+
+        assert textos.count("Profesor/a 01") == len(GUARDIAS_P01)
+        assert not any(f"Profesor/a {i:02d}" in textos for i in range(2, 9))
+        assert "Profesores incluidos: 1" in " ".join(textos)
+
+    def test_sin_guardias_no_genera_nada(self, session, tmp_path, texto_pdf):
+        _, profes, _ = _claustro(session)
+        session.query(Guardia).delete()
+        session.flush()
+        mensajes = []
+        assert not _curso_completo(session, tmp_path, mensajes=mensajes)
+        assert mensajes[-1] == (100, "No hay profesores con guardias en este curso")
+        assert not list(tmp_path.iterdir())
+
+    def test_sin_curso_activo_no_genera_nada(self, session, tmp_path, texto_pdf):
+        curso, _, _ = _claustro(session)
+        curso.activo = False
+        session.flush()
+        assert not _curso_completo(session, tmp_path)
+        assert not list(tmp_path.iterdir())
+
+    def test_si_no_puede_escribir_lo_dice(self, session, tmp_path, texto_pdf):
+        _claustro(session)
+        ocupado = tmp_path / "no_es_carpeta"
+        ocupado.write_text("", encoding="utf-8")
+        mensajes = []
+        assert not _curso_completo(session, ocupado, mensajes=mensajes)
+        assert mensajes[-1][0] == 0 and mensajes[-1][1].startswith("Error: ")
